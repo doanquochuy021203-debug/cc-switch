@@ -33,8 +33,16 @@ pub async fn list_plugin_marketplaces(app: PluginApp) -> Result<Vec<PluginMarket
 }
 
 #[tauri::command]
-pub async fn install_plugin(app: PluginApp, id: String) -> Result<PluginActionOutcome, String> {
-    blocking(move || plugin_manager::install_plugin(app, &id)).await
+pub async fn install_plugin(
+    state: tauri::State<'_, AppState>,
+    app: PluginApp,
+    id: String,
+) -> Result<PluginActionOutcome, String> {
+    let outcome = blocking(move || plugin_manager::install_plugin(app, &id)).await?;
+    if outcome.changed {
+        crate::services::SkillService::schedule_plugin_skill_rescan(state.db.clone());
+    }
+    Ok(outcome)
 }
 
 #[tauri::command]
@@ -44,7 +52,9 @@ pub async fn uninstall_plugin(
     id: String,
 ) -> Result<PluginActionOutcome, String> {
     let db = state.db.clone();
-    blocking(move || plugin_manager::uninstall_plugin(&db, app, &id)).await
+    let outcome = blocking(move || plugin_manager::uninstall_plugin(&db, app, &id)).await?;
+    crate::services::SkillService::schedule_plugin_skill_rescan(state.db.clone());
+    Ok(outcome)
 }
 
 #[tauri::command]
@@ -55,7 +65,10 @@ pub async fn set_plugin_enabled(
     enabled: bool,
 ) -> Result<PluginActionOutcome, String> {
     let db = state.db.clone();
-    blocking(move || plugin_manager::set_plugin_enabled(&db, app, &id, enabled)).await
+    let outcome =
+        blocking(move || plugin_manager::set_plugin_enabled(&db, app, &id, enabled)).await?;
+    crate::services::SkillService::schedule_plugin_skill_rescan(state.db.clone());
+    Ok(outcome)
 }
 
 #[tauri::command]
@@ -65,7 +78,11 @@ pub async fn update_plugin(
     id: String,
 ) -> Result<PluginActionOutcome, String> {
     let db = state.db.clone();
-    blocking(move || plugin_manager::update_plugin(&db, app, &id)).await
+    let outcome = blocking(move || plugin_manager::update_plugin(&db, app, &id)).await?;
+    if outcome.changed {
+        crate::services::SkillService::schedule_plugin_skill_rescan(state.db.clone());
+    }
+    Ok(outcome)
 }
 
 #[tauri::command]

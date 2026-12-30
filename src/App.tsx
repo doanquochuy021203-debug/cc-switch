@@ -2006,6 +2006,7 @@ function App() {
               currentView === "skillsDiscovery" ? "discover" : "installed"
             }
             onNavigationBlockedChange={setSkillsNavigationBusy}
+            onOpenPlugins={() => setCurrentView("plugins")}
           />
         );
       case "plugins":

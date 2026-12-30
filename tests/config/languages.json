@@ -8,7 +8,8 @@
     "ko",
     "ru",
     "tr",
-    "pt-BR"
+    "pt-BR",
+    "vi"
   ],
   "localeToLanguage": {
     "": "zh",
@@ -33,6 +34,8 @@
     "kok": "en",
     "tr": "tr",
     "tr-TR": "tr",
+    "vi": "vi",
+    "vi-VN": "vi",
     "ru": "ru",
     "ru-RU": "ru",
     "de": "de",

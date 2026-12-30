@@ -154,6 +154,7 @@ impl SkillService {
             }
             return Err(error);
         }
+        Self::apply_auto_sync_for_new_skill_unlocked(db, &skill.id, Some(app));
         Ok(())
     }
 
@@ -369,7 +370,7 @@ impl SkillService {
 
         let dest = app_dir.join(&directory);
 
-        if matches!(
+        let is_verified_app = matches!(
             app,
             AppType::Pi
                 | AppType::Mcode
@@ -381,15 +382,39 @@ impl SkillService {
                 | AppType::WorkBuddy
                 | AppType::Codebuddy
                 | AppType::StepCode
-        ) && (dest.exists() || Self::is_symlink(&dest))
-        {
-            Self::ensure_pi_skill_destination_matches(&source, &dest, &directory, app)?;
-        }
+        );
+        let existing_deployment = if is_verified_app && (dest.exists() || Self::is_symlink(&dest)) {
+            Self::inspect_pi_skill_destination(&source, &dest, &directory, app)?
+        } else {
+            None
+        };
 
         let sync_method = Self::effective_sync_method(app, &dest);
 
+        // Short-circuit no-op syncs to avoid costly delete + re-copy or symlink recreation
+        // (especially important for Antigravity Copy mode across hundreds of skills).
+        match (&sync_method, &existing_deployment) {
+            (SyncMethod::Copy, Some(PiSkillDeployment::Copy { .. }))
+            | (SyncMethod::Auto | SyncMethod::Symlink, Some(PiSkillDeployment::Symlink { .. })) => {
+                return Ok(());
+            }
+            _ => {}
+        }
+
         match sync_method {
             SyncMethod::Auto => {
+                if !is_verified_app && Self::is_symlink(&dest) {
+                    if let Ok(target) = fs::read_link(&dest) {
+                        let resolved = if target.is_absolute() {
+                            target
+                        } else {
+                            dest.parent().map(|p| p.join(&target)).unwrap_or(target)
+                        };
+                        if Self::link_points_to_managed_copy(&resolved, &source) {
+                            return Ok(());
+                        }
+                    }
+                }
                 if dest.exists() && !Self::is_symlink(&dest) {
                     Self::replace_dest_with_copy(&source, &dest, &directory)?;
                     log::debug!("Skill {directory} 已通过复制同步到 {app:?}");
@@ -419,6 +444,18 @@ impl SkillService {
                 log::debug!("Skill {directory} 已通过复制同步到 {app:?}");
             }
             SyncMethod::Symlink => {
+                if !is_verified_app && Self::is_symlink(&dest) {
+                    if let Ok(target) = fs::read_link(&dest) {
+                        let resolved = if target.is_absolute() {
+                            target
+                        } else {
+                            dest.parent().map(|p| p.join(&target)).unwrap_or(target)
+                        };
+                        if Self::link_points_to_managed_copy(&resolved, &source) {
+                            return Ok(());
+                        }
+                    }
+                }
                 if dest.exists() || Self::is_symlink(&dest) {
                     Self::remove_path(&dest)?;
                 }
@@ -651,6 +688,7 @@ impl SkillService {
         }
 
         let skills = db.get_all_installed_skills()?;
+        let enabled_origin_apps = db.get_all_enabled_plugin_apps().unwrap_or_default();
         let ssot_dir = Self::get_ssot_dir()?;
         let app_dir = Self::get_distinct_app_skills_dir(&ssot_dir, app)?;
 
@@ -684,7 +722,10 @@ impl SkillService {
                 }
 
                 if let Some(skill) = indexed_skills.get(&dir_name.to_lowercase()) {
-                    if !skill.apps.is_enabled_for(app) {
+                    let is_origin_app = enabled_origin_apps
+                        .get(&skill.id)
+                        .is_some_and(|apps| apps.contains(app.as_str()));
+                    if !skill.apps.is_enabled_for(app) || is_origin_app {
                         if Self::is_own_deployment(&ssot_dir, &path, &skill.directory, app) {
                             Self::remove_path(&path)?;
                         } else {
@@ -703,6 +744,12 @@ impl SkillService {
         }
 
         for skill in skills.values() {
+            let is_origin_app = enabled_origin_apps
+                .get(&skill.id)
+                .is_some_and(|apps| apps.contains(app.as_str()));
+            if is_origin_app {
+                continue;
+            }
             if skill.apps.is_enabled_for(app) {
                 // 逐条容错而非 `?` 传播：本函数在切换供应商时被调用，一条脏
                 // directory（存量点开头目录、或同步导入灌进来的行）不得让整个

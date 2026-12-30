@@ -434,6 +434,171 @@ impl Database {
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
+        // 20. Catalog translations & metadata (additive, no schema version bump).
+        // Reusable Vietnamese translations are keyed separately by SHA-256 source_hash
+        // so per-item metadata and locked custom_vi_note survive retranslation/updates.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS catalog_translations (
+                source_hash TEXT PRIMARY KEY,
+                source_text TEXT NOT NULL,
+                translated_vi TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS catalog_metadata (
+                item_key TEXT PRIMARY KEY,
+                original_description TEXT NOT NULL DEFAULT '',
+                source_hash TEXT NOT NULL DEFAULT '',
+                custom_vi_note TEXT,
+                updated_at INTEGER NOT NULL
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_catalog_metadata_source_hash
+             ON catalog_metadata(source_hash)",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+        // 21. Shared local skill state (additive, no schema version bump).
+        // Tracks editor modifications, plugin local overrides, plugin origin metadata,
+        // baseline/upstream hashes, and hidden state keyed by stable skills.id.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS skill_local_state (
+                skill_id TEXT PRIMARY KEY,
+                modified INTEGER NOT NULL DEFAULT 0,
+                local_override INTEGER NOT NULL DEFAULT 0,
+                plugin_source TEXT,
+                plugin_version TEXT,
+                baseline_hash TEXT,
+                upstream_hash TEXT,
+                hidden INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_skill_local_state_plugin_source
+             ON skill_local_state(plugin_source)",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+        // Additive B01 tables: plugin origin memberships for skills and per-cell
+        // auto-sync opt-outs. Keeps `skills` and `skill_local_state` untouched.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS skill_plugin_origins (
+                skill_id TEXT NOT NULL,
+                app TEXT NOT NULL,
+                plugin_id TEXT NOT NULL,
+                plugin_name TEXT NOT NULL,
+                plugin_version TEXT,
+                install_path TEXT,
+                skill_rel_path TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (skill_id, app, plugin_id, skill_rel_path)
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_skill_plugin_origins_skill_id
+             ON skill_plugin_origins(skill_id)",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS skill_sync_exceptions (
+                skill_id TEXT NOT NULL,
+                app TEXT NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (skill_id, app)
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+        // Additive D11 tables: sub-agent metadata, plugin origins, deployments,
+        // and hidden source tombstones (keeps existing skills tables untouched).
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS subagents (
+                id TEXT PRIMARY KEY,
+                file_name TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                revision TEXT NOT NULL,
+                local_override INTEGER NOT NULL DEFAULT 0,
+                hidden INTEGER NOT NULL DEFAULT 0,
+                plugin_source TEXT,
+                plugin_version TEXT,
+                baseline_hash TEXT,
+                upstream_hash TEXT,
+                source_kind TEXT NOT NULL DEFAULT 'ssot',
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_subagents_file_name
+             ON subagents(file_name)",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS subagent_plugin_origins (
+                subagent_id TEXT NOT NULL,
+                app TEXT NOT NULL,
+                plugin_id TEXT NOT NULL,
+                plugin_name TEXT NOT NULL,
+                plugin_version TEXT,
+                install_path TEXT,
+                agent_rel_path TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (subagent_id, app, plugin_id, agent_rel_path)
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_subagent_plugin_origins_subagent_id
+             ON subagent_plugin_origins(subagent_id)",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS subagent_deployments (
+                subagent_id TEXT NOT NULL,
+                app TEXT NOT NULL,
+                as_skill INTEGER NOT NULL DEFAULT 0,
+                target_path TEXT NOT NULL,
+                target_hash TEXT,
+                owned INTEGER NOT NULL DEFAULT 1,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (subagent_id, app)
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS subagent_hidden_sources (
+                source_key TEXT PRIMARY KEY,
+                subagent_id TEXT,
+                content_hash TEXT,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
         // 修复跑过未发布开发版的库：current 标记曾是全局 key，现按应用分组
         // （随 v12 定稿为 current_profile_id_<scope>，不单独 bump 版本）
         if conn

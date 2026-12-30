@@ -2,6 +2,8 @@ use super::*;
 use crate::test_support::EnvVars;
 use tempfile::tempdir;
 
+mod editor;
+mod plugin_sync;
 mod update_fetch;
 
 #[test]

@@ -12,6 +12,7 @@ import {
   Check,
   ChevronDown,
   Download,
+  Languages,
   Loader2,
   MoreHorizontal,
   Plus,
@@ -54,6 +55,16 @@ import {
 } from "@/components/mcp/formBits";
 import { APP_IDS_WITH } from "@/config/appSpecs";
 import {
+  CatalogDescription,
+  catalogKey,
+  matchesCatalogQuery,
+  shouldFetchCatalogItem,
+  useCatalogText,
+  useCatalogTranslations,
+  type CatalogEntry,
+  type CatalogItem,
+} from "@/components/catalog";
+import {
   installedFromCatalog,
   installedIdOf,
   installedPluginsQuery,
@@ -94,24 +105,36 @@ export const DEFAULT_PLUGIN_PAGE_SIZE = 50;
 
 const NO_MARKETPLACES: PluginMarketplace[] = [];
 
-/** 名字、显示名、市场、描述、分类、项目路径里任一包含关键词（不分大小写）。 */
+/** 名字、显示名、市场、描述、分类、项目路径及译文/备注里任一包含关键词（不分大小写）。 */
 export function filterPlugins(
   entries: PluginEntry[],
   query: string,
+  catalogEntries?: Readonly<Record<string, CatalogEntry>>,
+  app?: string,
 ): PluginEntry[] {
   const q = query.trim().toLowerCase();
   if (!q) return entries;
-  return entries.filter((entry) =>
-    [
+  return entries.filter((entry) => {
+    const baseFields = [
       entry.id,
       entry.name,
       entry.displayName,
-      entry.description,
       entry.category,
       entry.marketplace,
       projectPathOf(entry),
-    ].some((field) => field?.toLowerCase().includes(q)),
-  );
+    ];
+    if (catalogEntries && app) {
+      return matchesCatalogQuery(
+        query,
+        baseFields,
+        catalogEntries[catalogKey.plugin(app, entry.id)],
+        entry.description ?? undefined,
+      );
+    }
+    return [...baseFields, entry.description].some((field) =>
+      field?.toLowerCase().includes(q),
+    );
+  });
 }
 
 /**
@@ -252,15 +275,31 @@ export function PluginsPage({ apps, initialApp }: PluginsPageProps) {
         : [],
     [catalogQuery.data, installedQuery.data],
   );
+  const { ct } = useCatalogText();
+  const catalogLookupKeys = useMemo(() => {
+    if (view === "installed") {
+      return installedAll.map((entry) => catalogKey.plugin(app, entry.id));
+    }
+    if (view === "discover") {
+      return availableAll.map((entry) => catalogKey.plugin(app, entry.id));
+    }
+    return [];
+  }, [view, installedAll, availableAll, app]);
+  const catalog = useCatalogTranslations({
+    lookupKeys: catalogLookupKeys,
+  });
+
   const installed = useMemo(
-    () => filterPlugins(installedAll, deferredSearch),
-    [installedAll, deferredSearch],
+    () => filterPlugins(installedAll, deferredSearch, catalog.entries, app),
+    [installedAll, deferredSearch, catalog.entries, app],
   );
   // 几千项的目录只在发现页里搜；停在别的页签时不算
   const available = useMemo(
     () =>
-      view === "discover" ? filterPlugins(availableAll, deferredSearch) : [],
-    [view, availableAll, deferredSearch],
+      view === "discover"
+        ? filterPlugins(availableAll, deferredSearch, catalog.entries, app)
+        : [],
+    [view, availableAll, deferredSearch, catalog.entries, app],
   );
 
   // 换应用、换关键词、改每页条数回到第一页；装、卸只改列表，停在当前页（变少时收回到最后一页）
@@ -727,6 +766,16 @@ export function PluginsPage({ apps, initialApp }: PluginsPageProps) {
 
     const shown = view === "discover" ? discoverPager.pageRows : rows;
     const rowKeys = pluginRowKeys(shown);
+    const untranslatedShown: CatalogItem[] = catalog.isVi
+      ? shown
+          .map((entry) => ({
+            key: catalogKey.plugin(app, entry.id),
+            description: entry.description ?? "",
+          }))
+          .filter((item) =>
+            shouldFetchCatalogItem(catalog.entries[item.key], item, true),
+          )
+      : [];
     return (
       <>
         <div className="flex h-14 shrink-0 items-center gap-3">
@@ -746,6 +795,31 @@ export function PluginsPage({ apps, initialApp }: PluginsPageProps) {
                 })
               : t("pluginsPage.count", { count: total })}
           </span>
+          {catalog.isVi &&
+            (untranslatedShown.length > 0 || catalog.loadingTranslate) && (
+              <Button
+                type="button"
+                variant="quiet"
+                size="compact"
+                disabled={catalog.loadingTranslate}
+                onClick={() => void catalog.translateItems(untranslatedShown)}
+                className="shrink-0"
+              >
+                {catalog.loadingTranslate ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Languages className="h-3.5 w-3.5" strokeWidth={1.75} />
+                )}
+                {catalog.loadingTranslate
+                  ? ct("catalog.translating", "Translating…", "Đang dịch…")
+                  : ct(
+                      "catalog.translateCount",
+                      `Translate (${untranslatedShown.length})`,
+                      `Dịch (${untranslatedShown.length})`,
+                      { count: untranslatedShown.length },
+                    )}
+              </Button>
+            )}
           {refreshing && (
             <HoverTip content={t("pluginsPage.refreshing")}>
               <span
@@ -772,23 +846,46 @@ export function PluginsPage({ apps, initialApp }: PluginsPageProps) {
               data-testid={`plugins-${view}`}
               className="min-h-0 overflow-auto scroll-stable"
             >
-              {shown.map((entry, index) => (
-                <PluginRow
-                  key={rowKeys[index]}
-                  entry={entry}
-                  isLast={index === shown.length - 1}
-                  busyAction={
-                    entry.installed && !entry.manageable && !isRemovable(entry)
-                      ? undefined
-                      : busy[entry.id]
-                  }
-                  canUpdate={features.update}
-                  onInstall={() => requestInstall(entry)}
-                  onToggle={(enabled) => void toggle(entry, enabled)}
-                  onUpdate={() => void update(entry)}
-                  onUninstall={() => setUninstallTarget(entry)}
-                />
-              ))}
+              {shown.map((entry, index) => {
+                const rowCatalogKey = catalogKey.plugin(app, entry.id);
+                return (
+                  <PluginRow
+                    key={rowKeys[index]}
+                    entry={entry}
+                    catalogKey={rowCatalogKey}
+                    catalogEntry={catalog.entries[rowCatalogKey]}
+                    isVi={catalog.isVi}
+                    isTranslating={catalog.translatingKeys.has(rowCatalogKey)}
+                    translateError={catalog.errors[rowCatalogKey]}
+                    onSaveNote={catalog.saveNote}
+                    onTranslate={() =>
+                      void catalog.translateItem({
+                        key: rowCatalogKey,
+                        description: entry.description ?? "",
+                      })
+                    }
+                    onRetryTranslate={() =>
+                      void catalog.retryItem({
+                        key: rowCatalogKey,
+                        description: entry.description ?? "",
+                      })
+                    }
+                    isLast={index === shown.length - 1}
+                    busyAction={
+                      entry.installed &&
+                      !entry.manageable &&
+                      !isRemovable(entry)
+                        ? undefined
+                        : busy[entry.id]
+                    }
+                    canUpdate={features.update}
+                    onInstall={() => requestInstall(entry)}
+                    onToggle={(enabled) => void toggle(entry, enabled)}
+                    onUpdate={() => void update(entry)}
+                    onUninstall={() => setUninstallTarget(entry)}
+                  />
+                );
+              })}
             </div>
             {view === "discover" && renderPager(discoverPager)}
           </div>
@@ -1156,6 +1253,14 @@ function CenteredState({
 
 function PluginRow({
   entry,
+  catalogKey: rowCatalogKey,
+  catalogEntry,
+  isVi,
+  isTranslating,
+  translateError,
+  onSaveNote,
+  onTranslate,
+  onRetryTranslate,
   isLast,
   busyAction,
   canUpdate,
@@ -1165,6 +1270,14 @@ function PluginRow({
   onUninstall,
 }: {
   entry: PluginEntry;
+  catalogKey: string;
+  catalogEntry?: CatalogEntry;
+  isVi: boolean;
+  isTranslating: boolean;
+  translateError?: string;
+  onSaveNote: (key: string, note: string | null) => Promise<unknown>;
+  onTranslate: () => void;
+  onRetryTranslate: () => void;
   isLast: boolean;
   busyAction?: string;
   /** 这个应用的 CLI 有更新命令 */
@@ -1187,7 +1300,7 @@ function PluginRow({
   return (
     <div
       className={cn(
-        "flex items-center gap-3 px-4 py-2.5",
+        "group flex items-center gap-3 px-4 py-2.5",
         !isLast && "border-b border-border",
       )}
     >
@@ -1229,14 +1342,19 @@ function PluginRow({
             </HoverTip>
           )}
         </div>
-        {entry.description && (
-          <p
-            className="m-0 truncate text-caption text-fg-2"
-            title={entry.description}
-          >
-            {entry.description}
-          </p>
-        )}
+        <CatalogDescription
+          as="p"
+          catalogKey={rowCatalogKey}
+          itemLabel={label}
+          entry={catalogEntry}
+          fallbackDescription={entry.description ?? undefined}
+          isVi={isVi}
+          isTranslating={isTranslating}
+          error={translateError}
+          onSaveNote={onSaveNote}
+          onTranslate={onTranslate}
+          onRetry={onRetryTranslate}
+        />
         {projectPath && (
           <p
             className="m-0 truncate font-mono text-caption text-fg-3"

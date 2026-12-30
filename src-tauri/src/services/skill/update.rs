@@ -317,27 +317,45 @@ impl SkillService {
                     }
                 };
                 remote_hashes.insert(skill.id.clone(), Some(remote_hash.clone()));
+                if let Err(err) = db.record_skill_upstream_hash(&skill.id, Some(&remote_hash)) {
+                    log::warn!("记录 Skill {} 上游哈希失败: {err}", skill.id);
+                }
 
-                let local_hash = match Self::local_hash_for_update_check(
-                    &ssot_dir,
-                    &skill.directory,
-                    skill.content_hash.as_deref(),
-                ) {
-                    Some((h, freshly_computed)) => {
-                        if freshly_computed {
-                            let _ = db.update_skill_hash(&skill.id, &h, 0);
-                            Some(h)
-                        } else if h != remote_hash && Self::is_legacy_hash_of(&h, &remote_skill_dir)
-                        {
-                            // 旧版缓存（字节码计入）与上游一致：迁移成新算法的
-                            // 值，不报「有更新」；更新时间保持原值。
-                            let _ = db.update_skill_hash(&skill.id, &remote_hash, skill.updated_at);
-                            Some(remote_hash.clone())
-                        } else {
-                            Some(h)
+                let local_state = db.get_skill_local_state(&skill.id).ok().flatten();
+                let baseline_hash = local_state
+                    .as_ref()
+                    .and_then(|s| s.baseline_hash.as_deref())
+                    .or(skill.content_hash.as_deref());
+                let is_edited = local_state
+                    .as_ref()
+                    .is_some_and(|s| s.modified || s.local_override);
+
+                let local_hash = if is_edited {
+                    baseline_hash.map(ToOwned::to_owned)
+                } else {
+                    match Self::local_hash_for_update_check(
+                        &ssot_dir,
+                        &skill.directory,
+                        baseline_hash,
+                    ) {
+                        Some((h, freshly_computed)) => {
+                            if freshly_computed {
+                                let _ = db.update_skill_hash(&skill.id, &h, 0);
+                                Some(h)
+                            } else if h != remote_hash
+                                && Self::is_legacy_hash_of(&h, &remote_skill_dir)
+                            {
+                                // 旧版缓存（字节码计入）与上游一致：迁移成新算法的
+                                // 值，不报「有更新」；更新时间保持原值。
+                                let _ =
+                                    db.update_skill_hash(&skill.id, &remote_hash, skill.updated_at);
+                                Some(remote_hash.clone())
+                            } else {
+                                Some(h)
+                            }
                         }
+                        None => None,
                     }
-                    None => None,
                 };
 
                 if local_hash.as_deref() != Some(&remote_hash) {
@@ -425,9 +443,31 @@ impl SkillService {
 
     /// 更新单个 Skill（重新下载并替换本地文件）
     pub async fn update_skill(&self, db: &Arc<Database>, skill_id: &str) -> Result<InstalledSkill> {
-        let mut skill = db
-            .get_installed_skill(skill_id)?
-            .ok_or_else(|| anyhow!("Skill not found: {skill_id}"))?;
+        self.update_skill_inner(db, skill_id, None).await
+    }
+
+    pub(super) async fn update_skill_inner(
+        &self,
+        db: &Arc<Database>,
+        skill_id: &str,
+        confirmed_revisions: Option<(&str, &str)>,
+    ) -> Result<InstalledSkill> {
+        let (mut skill, local_state_pre) = {
+            let _state_guard = skill_state_read_guard();
+            let skill = db
+                .get_installed_skill(skill_id)?
+                .ok_or_else(|| anyhow!("Skill not found: {skill_id}"))?;
+            let state = db.get_skill_local_state(skill_id)?;
+            (skill, state)
+        };
+        if local_state_pre
+            .as_ref()
+            .is_some_and(SkillLocalState::is_plugin)
+        {
+            return Err(anyhow!(
+                "Plugin-owned skill cannot be updated through repo update API: {skill_id}"
+            ));
+        }
         skill.apps.pi = Self::skill_exists_in_app(&skill.directory, &AppType::Pi);
         skill.apps.omp = Self::skill_exists_in_app(&skill.directory, &AppType::Omp);
 
@@ -435,6 +475,18 @@ impl SkillService {
         // 备份区并在界面列出）、remove_dir_all（删任意目录）、copy_dir_recursive
         // （把远端仓库内容写到任意路径）。校验必须在这三者之前。
         Self::require_valid_directory(&skill.directory)?;
+
+        // Fail fast before network I/O if this repo skill was hand-edited and
+        // the caller has not confirmed the diff preview.
+        if confirmed_revisions.is_none() {
+            let ssot_dir = Self::get_ssot_dir()?;
+            let local_dir = ssot_dir.join(&skill.directory);
+            if editor::is_skill_locally_modified(&skill, local_state_pre.as_ref(), &local_dir) {
+                return Err(anyhow!(
+                    "SKILL_UPDATE_CONFIRM_REQUIRED: Skill '{skill_id}' has local modifications; preview diff and confirm before updating"
+                ));
+            }
+        }
 
         let (owner, name, branch) = match (&skill.repo_owner, &skill.repo_name) {
             (Some(o), Some(n)) => (
@@ -524,11 +576,47 @@ impl SkillService {
             return Err(anyhow!("Skill changed during update: {}", skill.id));
         }
         Self::require_valid_directory(&current_skill.directory)?;
+        let current_local_state = db.get_skill_local_state(&current_skill.id)?;
+        if current_local_state
+            .as_ref()
+            .is_some_and(SkillLocalState::is_plugin)
+        {
+            return Err(anyhow!(
+                "Plugin-owned skill cannot be updated through repo update API: {}",
+                current_skill.id
+            ));
+        }
+
+        let dest = ssot_dir.join(&current_skill.directory);
+        if let Some((expected_local_rev, expected_source_rev)) = confirmed_revisions {
+            let actual_local_rev = editor::compute_workspace_revision(&dest)?;
+            if actual_local_rev != expected_local_rev {
+                return Err(anyhow!(
+                    "Revision conflict: local skill '{}' changed after preview; reload diff before updating",
+                    current_skill.id
+                ));
+            }
+            let actual_source_rev = editor::compute_workspace_revision(&source)?;
+            if actual_source_rev != expected_source_rev {
+                return Err(anyhow!(
+                    "Revision conflict: upstream skill '{}' changed after preview; reload diff before updating",
+                    current_skill.id
+                ));
+            }
+        } else if editor::is_skill_locally_modified(
+            &current_skill,
+            current_local_state.as_ref(),
+            &dest,
+        ) {
+            return Err(anyhow!(
+                "SKILL_UPDATE_CONFIRM_REQUIRED: Skill '{}' has local modifications; preview diff and confirm before updating",
+                current_skill.id
+            ));
+        }
+
         current_skill.apps.pi = Self::skill_exists_in_app(&current_skill.directory, &AppType::Pi);
         current_skill.apps.omp = Self::skill_exists_in_app(&current_skill.directory, &AppType::Omp);
         let skill = current_skill;
-
-        let dest = ssot_dir.join(&skill.directory);
         let mut deployments = Vec::new();
         for app in [
             AppType::Pi,
@@ -669,6 +757,10 @@ impl SkillService {
             }
             Self::persist_updated_skill_metadata(db, &updated_metadata)?
         };
+        db.clear_skill_modified_after_update(
+            &updated_skill.id,
+            updated_skill.content_hash.as_deref(),
+        )?;
         updated_skill.apps.pi = Self::skill_exists_in_app(&updated_skill.directory, &AppType::Pi);
         updated_skill.apps.omp = Self::skill_exists_in_app(&updated_skill.directory, &AppType::Omp);
 
@@ -918,14 +1010,21 @@ impl SkillService {
         ssot_dir: &Path,
         db: &Arc<Database>,
     ) -> Result<Vec<LocalSkillMetadataCandidate>> {
-        let skills = {
+        let (skills, local_states) = {
             let _state_guard = skill_state_read_guard();
-            db.get_all_installed_skills()?
+            (
+                db.get_all_installed_skills()?,
+                db.get_all_skill_local_states().unwrap_or_default(),
+            )
         };
         let mut candidates = Vec::new();
 
         for skill in skills.into_values() {
-            if skill.repo_owner.is_some() {
+            if skill.repo_owner.is_some()
+                || local_states
+                    .get(&skill.id)
+                    .is_some_and(SkillLocalState::is_plugin)
+            {
                 continue;
             }
             let directory = match Self::require_valid_directory(&skill.directory) {
@@ -979,6 +1078,11 @@ impl SkillService {
                 || skill.directory != candidate.directory
                 || skill.repo_owner.is_some()
                 || skill.content_hash != candidate.previous_hash
+                || db
+                    .get_skill_local_state(&candidate.id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|s| s.is_plugin())
             {
                 continue;
             }

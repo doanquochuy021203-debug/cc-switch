@@ -228,6 +228,8 @@ fn languages_match_shared_fixture() {
         "kok",
         "tr",
         "tr-TR",
+        "vi",
+        "vi-VN",
         "ru",
         "ru-RU",
         "de",
@@ -358,6 +360,9 @@ fn locale_maps_japanese_and_english() {
     assert_eq!(map_locale_to_tray_language("ko"), "ko");
     assert_eq!(map_locale_to_tray_language("tr-TR"), "tr");
     assert_eq!(map_locale_to_tray_language("tr"), "tr");
+    assert_eq!(map_locale_to_tray_language("vi-VN"), "vi");
+    assert_eq!(map_locale_to_tray_language("vi"), "vi");
+    assert_eq!(map_locale_to_tray_language("vie"), "en");
     assert_eq!(map_locale_to_tray_language("ja-JP"), "ja");
     assert_eq!(map_locale_to_tray_language("ja"), "ja");
     assert_eq!(map_locale_to_tray_language("en-US"), "en");

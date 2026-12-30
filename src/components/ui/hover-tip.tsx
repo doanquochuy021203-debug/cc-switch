@@ -6,6 +6,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { isKeyboardModality } from "@/lib/inputModality";
+import { cn } from "@/lib/utils";
 
 export interface HoverTipProps {
   /** 提示内容：说这个按钮做什么，一句短话。为空时原样渲染子元素。 */
@@ -16,6 +17,8 @@ export interface HoverTipProps {
   align?: "start" | "center" | "end";
   /** 鼠标离开触发元素后关闭，提示本身不接收指针事件。 */
   disableHoverableContent?: boolean;
+  /** Optional class override for `TooltipContent`. */
+  contentClassName?: string;
 }
 
 /** 文案末尾的「…」是菜单项「会弹出对话框」的约定，放进提示里像被截断，去掉。 */
@@ -43,6 +46,7 @@ export function HoverTip({
   side = "bottom",
   align = "center",
   disableHoverableContent,
+  contentClassName,
 }: HoverTipProps) {
   if (content === undefined || content === null || content === "") {
     return children;
@@ -56,9 +60,10 @@ export function HoverTip({
         <TooltipContent
           side={side}
           align={align}
-          className={
-            disableHoverableContent ? "pointer-events-none" : undefined
-          }
+          className={cn(
+            disableHoverableContent && "pointer-events-none",
+            contentClassName,
+          )}
         >
           {stripEllipsis(content)}
         </TooltipContent>

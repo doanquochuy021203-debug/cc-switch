@@ -46,7 +46,11 @@ mod tests;
 pub(crate) use dao::providers_seed::is_official_account_card_id;
 
 // DAO 类型导出供外部使用
+pub use dao::catalog::{CatalogAiSettings, CatalogDbEntry};
 pub use dao::custom_icons::{CustomIconEntry, CUSTOM_ICONS_KEY};
+pub use dao::subagents::{
+    SubagentDeploymentRow, SubagentHiddenSourceRow, SubagentPluginOriginRow, SubagentRecord,
+};
 pub(crate) use dao::providers_seed::{
     is_official_seed_id, official_seed_for_app, CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID,
     CODEX_OFFICIAL_PROVIDER_ID, GROKBUILD_OFFICIAL_PROVIDER_ID, OFFICIAL_ACCOUNT_CARD_INFIX,

@@ -18,6 +18,7 @@ const LOCALE_LOADERS: Record<
   "pt-BR": () => import("./locales/pt-BR.json"),
   ru: () => import("./locales/ru.json"),
   tr: () => import("./locales/tr.json"),
+  vi: () => import("./locales/vi.json"),
   zh: () => import("./locales/zh.json"),
   "zh-TW": () => import("./locales/zh-TW.json"),
 };

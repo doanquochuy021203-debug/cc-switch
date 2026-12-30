@@ -599,7 +599,7 @@ fn wsl_unc_root(dir: &Path) -> Option<PathBuf> {
 }
 
 /// 当前应用在 WSL 里跑时返回对应发行版的 Windows UNC 根；本机或非 Windows 返回 `None`。
-pub(super) fn wsl_root_for_app(app: PluginApp) -> Option<PathBuf> {
+pub(crate) fn wsl_root_for_app(app: PluginApp) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let override_dir = crate::settings::get_override_dir(&app.app_type())?;
@@ -616,7 +616,7 @@ pub(super) fn wsl_root_for_app(app: PluginApp) -> Option<PathBuf> {
 ///
 /// Windows 调 WSL 里的 CLI 时，输出里的安装目录是 Linux 路径（`/home/me/…`），
 /// 直接交给 `std::fs` 会失败；拼到对应发行版的 UNC 根（`\\wsl.localhost\<distro>`）下即可读到清单。
-pub(super) fn resolve_cli_path(raw: &str, wsl_root: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn resolve_cli_path(raw: &str, wsl_root: Option<&Path>) -> Option<PathBuf> {
     let Some(root) = wsl_root else {
         return Some(PathBuf::from(raw));
     };
@@ -790,28 +790,89 @@ fn parse_claude_marketplaces(value: &Value) -> Vec<PluginMarketplace> {
 // ───────────────────────────── Codex ─────────────────────────────
 
 fn parse_codex_entry(item: &Value, wsl_root: Option<&Path>) -> Option<PluginEntry> {
+    parse_codex_entry_with_root(item, wsl_root, None)
+}
+
+fn parse_codex_entry_with_root(
+    item: &Value,
+    wsl_root: Option<&Path>,
+    codex_root: Option<&Path>,
+) -> Option<PluginEntry> {
     let id = str_field(item, "pluginId")?;
-    let (name, market) = split_id(&id);
+    let (id_name, id_market) = split_id(&id);
+    let name = str_field(item, "name").unwrap_or(id_name);
+    let marketplace = str_field(item, "marketplaceName").unwrap_or(id_market);
+    let version = str_field(item, "version");
+    let installed = item
+        .get("installed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let explicit_install_path: Option<PathBuf> = installed
+        .then(|| {
+            ["installedPath", "installPath", "rootDir", "path"]
+                .iter()
+                .find_map(|key| str_field(item, key))
+                .and_then(|raw| {
+                    let resolved = resolve_cli_path(&raw, wsl_root)?;
+                    let meta = std::fs::symlink_metadata(&resolved).ok()?;
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return None;
+                    }
+                    crate::services::plugin_inventory::manifest_matches_plugin_name(
+                        &resolved, &name,
+                    )
+                    .then_some(resolved)
+                })
+        })
+        .flatten();
     let source_path = item
         .get("source")
         .filter(|s| s.get("source").and_then(Value::as_str) == Some("local"))
         .and_then(|s| str_field(s, "path"));
-    let manifest = source_path
+
+    let validated_local_source: Option<PathBuf> = source_path.as_deref().and_then(|raw| {
+        let resolved = resolve_cli_path(raw, wsl_root)?;
+        let meta = std::fs::symlink_metadata(&resolved).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return None;
+        }
+        crate::services::plugin_inventory::manifest_matches_plugin_name(&resolved, &name)
+            .then_some(resolved)
+    });
+
+    let resolved_install_path: Option<PathBuf> = if installed {
+        explicit_install_path
+            .or_else(|| {
+                codex_root.and_then(|root| {
+                    crate::services::plugin_inventory::resolve_codex_plugin_root(
+                        &id,
+                        &name,
+                        &marketplace,
+                        version.as_deref(),
+                        root,
+                    )
+                })
+            })
+            .or_else(|| validated_local_source.clone())
+    } else {
+        None
+    };
+
+    let manifest = resolved_install_path
         .as_deref()
-        .and_then(|p| resolve_cli_path(p, wsl_root))
-        .map(|p| read_manifest(&p, ".codex-plugin"))
+        .or(validated_local_source.as_deref())
+        .map(|p| read_manifest(p, ".codex-plugin"))
         .unwrap_or_default();
+    let install_path = resolved_install_path.map(|p| p.to_string_lossy().to_string());
     Some(PluginEntry {
-        name: str_field(item, "name").unwrap_or(name),
-        marketplace: str_field(item, "marketplaceName").unwrap_or(market),
+        name,
+        marketplace,
         display_name: manifest.display_name,
-        version: str_field(item, "version"),
+        version,
         description: manifest.description,
         category: manifest.category,
-        installed: item
-            .get("installed")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        installed,
         enabled: item
             .get("enabled")
             .and_then(Value::as_bool)
@@ -821,7 +882,7 @@ fn parse_codex_entry(item: &Value, wsl_root: Option<&Path>) -> Option<PluginEntr
         installable: str_field(item, "installPolicy").as_deref() != Some("NOT_AVAILABLE"),
         installed_id: None,
         catalog_id: None,
-        install_path: None,
+        install_path,
         updated_at: None,
         scope: None,
         project_path: None,
@@ -830,6 +891,14 @@ fn parse_codex_entry(item: &Value, wsl_root: Option<&Path>) -> Option<PluginEntr
 }
 
 fn parse_codex_listing(value: &Value, wsl_root: Option<&Path>) -> PluginListing {
+    parse_codex_listing_with_root(value, wsl_root, None)
+}
+
+fn parse_codex_listing_with_root(
+    value: &Value,
+    wsl_root: Option<&Path>,
+    codex_root: Option<&Path>,
+) -> PluginListing {
     let collect = |key: &str| -> Vec<PluginEntry> {
         value
             .get(key)
@@ -837,7 +906,7 @@ fn parse_codex_listing(value: &Value, wsl_root: Option<&Path>) -> PluginListing 
             .map(|items| {
                 items
                     .iter()
-                    .filter_map(|item| parse_codex_entry(item, wsl_root))
+                    .filter_map(|item| parse_codex_entry_with_root(item, wsl_root, codex_root))
                     .collect()
             })
             .unwrap_or_default()
@@ -945,8 +1014,14 @@ fn run_list(app: PluginApp, with_catalog: bool) -> Result<PluginListing, String>
     let wsl_root = wsl_root_for_app(app);
     Ok(match app {
         PluginApp::Claude => parse_claude_listing(&value, wsl_root.as_deref()),
-        PluginApp::Codex => parse_codex_listing(&value, wsl_root.as_deref()),
-        PluginApp::Mcode => mcode::parse_listing(&value),
+        PluginApp::Codex => {
+            let root = crate::codex_config::get_codex_config_dir();
+            parse_codex_listing_with_root(&value, wsl_root.as_deref(), Some(&root))
+        }
+        PluginApp::Mcode => {
+            let root = crate::mcode_config::data_dir();
+            mcode::parse_listing_with_root(&value, Some(&root), wsl_root.as_deref())
+        }
         PluginApp::Grok => {
             grok::parse_listing(&value, &grok::read_config_text(), wsl_root.as_deref())
         }
@@ -2357,5 +2432,76 @@ exec /bin/cat "$root/config/plugins.json"
         std::fs::write(&output, "Error: settings.json is not valid\n").unwrap();
         let result = list_marketplaces(PluginApp::Claude);
         assert!(result.is_err(), "unreadable output was shown as {result:?}");
+    }
+
+    #[test]
+    fn codex_explicit_install_path_rejects_mismatched_manifest_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin_dir = dir.path().join("spoofed");
+        std::fs::create_dir_all(plugin_dir.join(".codex-plugin")).unwrap();
+        std::fs::write(
+            plugin_dir.join(".codex-plugin/plugin.json"),
+            r#"{"name":"other-plugin","version":"1.0.0"}"#,
+        )
+        .unwrap();
+
+        let item = serde_json::json!({
+            "pluginId": "expected@ccs-test",
+            "name": "expected",
+            "marketplaceName": "ccs-test",
+            "version": "1.0.0",
+            "installed": true,
+            "enabled": true,
+            "installedPath": plugin_dir.to_string_lossy().to_string(),
+        });
+        let entry = parse_codex_entry_with_root(&item, None, None).unwrap();
+        assert!(entry.install_path.is_none());
+    }
+
+    #[test]
+    fn codex_local_source_accepts_metadata_only_manifest_and_rejects_mismatch() {
+        let fake_wsl = tempfile::tempdir().unwrap();
+
+        let meta_only = fake_wsl.path().join("home/jane/.codex/plugins/meta-only");
+        std::fs::create_dir_all(meta_only.join(".codex-plugin")).unwrap();
+        std::fs::write(
+            meta_only.join(".codex-plugin/plugin.json"),
+            r#"{"interface":{"displayName":"Meta Studio","shortDescription":"No top-level name"}}"#,
+        )
+        .unwrap();
+        let ok_item = serde_json::json!({
+            "pluginId": "meta-only@mkt",
+            "name": "meta-only",
+            "installed": true,
+            "enabled": true,
+            "source": { "source": "local", "path": "/home/jane/.codex/plugins/meta-only" }
+        });
+        let ok_entry = parse_codex_entry_with_root(&ok_item, Some(fake_wsl.path()), None).unwrap();
+        assert_eq!(ok_entry.display_name.as_deref(), Some("Meta Studio"));
+        assert_eq!(ok_entry.description.as_deref(), Some("No top-level name"));
+        assert_eq!(
+            ok_entry.install_path.as_deref(),
+            Some(meta_only.to_string_lossy().as_ref())
+        );
+
+        let mismatched = fake_wsl.path().join("home/jane/.codex/plugins/spoofed");
+        std::fs::create_dir_all(mismatched.join(".codex-plugin")).unwrap();
+        std::fs::write(
+            mismatched.join(".codex-plugin/plugin.json"),
+            r#"{"name":"other-plugin","interface":{"displayName":"Spoof","shortDescription":"Wrong name"}}"#,
+        )
+        .unwrap();
+        let bad_item = serde_json::json!({
+            "pluginId": "expected@mkt",
+            "name": "expected",
+            "installed": true,
+            "enabled": true,
+            "source": { "source": "local", "path": "/home/jane/.codex/plugins/spoofed" }
+        });
+        let bad_entry =
+            parse_codex_entry_with_root(&bad_item, Some(fake_wsl.path()), None).unwrap();
+        assert!(bad_entry.install_path.is_none());
+        assert!(bad_entry.display_name.is_none());
+        assert!(bad_entry.description.is_none());
     }
 }

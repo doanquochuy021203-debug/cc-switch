@@ -6,17 +6,63 @@
 //! 官方市场，所以不提供市场页。
 
 use serde_json::Value;
+use std::path::Path;
 
-use super::{split_id, str_field, PluginEntry, PluginListing};
+use super::{resolve_cli_path, split_id, str_field, PluginEntry, PluginListing};
 
-fn parse_entry(item: &Value, installed: bool) -> Option<PluginEntry> {
+fn parse_entry(
+    item: &Value,
+    installed: bool,
+    mcode_root: Option<&Path>,
+    wsl_root: Option<&Path>,
+) -> Option<PluginEntry> {
     let id = str_field(item, "pluginId")?;
-    let (name, market) = split_id(&id);
+    let (id_name, id_market) = split_id(&id);
+    let name = str_field(item, "name").unwrap_or(id_name);
+    let marketplace = str_field(item, "marketplaceName").unwrap_or(id_market);
+    let version = str_field(item, "version");
+
+    let explicit_install_path = installed
+        .then(|| {
+            ["installPath", "installedPath", "rootDir", "path"]
+                .iter()
+                .find_map(|key| str_field(item, key))
+                .and_then(|raw| {
+                    let resolved = resolve_cli_path(&raw, wsl_root)?;
+                    let meta = std::fs::symlink_metadata(&resolved).ok()?;
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return None;
+                    }
+                    crate::services::plugin_inventory::manifest_matches_plugin_name(
+                        &resolved, &name,
+                    )
+                    .then(|| resolved.to_string_lossy().to_string())
+                })
+        })
+        .flatten();
+
+    let install_path = if installed {
+        explicit_install_path.or_else(|| {
+            mcode_root.and_then(|root| {
+                crate::services::plugin_inventory::resolve_mcode_plugin_root(
+                    &id,
+                    &name,
+                    &marketplace,
+                    version.as_deref(),
+                    root,
+                )
+                .map(|p| p.to_string_lossy().to_string())
+            })
+        })
+    } else {
+        None
+    };
+
     Some(PluginEntry {
-        name: str_field(item, "name").unwrap_or(name),
-        marketplace: str_field(item, "marketplaceName").unwrap_or(market),
+        name,
+        marketplace,
         display_name: str_field(item, "displayName"),
-        version: str_field(item, "version"),
+        version,
         description: str_field(item, "description"),
         category: None,
         installed,
@@ -32,13 +78,21 @@ fn parse_entry(item: &Value, installed: bool) -> Option<PluginEntry> {
         installable: true,
         installed_id: None,
         catalog_id: None,
-        install_path: None,
+        install_path,
         updated_at: None,
         id,
     })
 }
 
 pub(super) fn parse_listing(value: &Value) -> PluginListing {
+    parse_listing_with_root(value, None, None)
+}
+
+pub(super) fn parse_listing_with_root(
+    value: &Value,
+    mcode_root: Option<&Path>,
+    wsl_root: Option<&Path>,
+) -> PluginListing {
     let collect = |key: &str, installed: bool| -> Vec<(PluginEntry, bool)> {
         value
             .get(key)
@@ -51,7 +105,8 @@ pub(super) fn parse_listing(value: &Value) -> PluginListing {
                             .get("installed")
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
-                        parse_entry(item, installed).map(|entry| (entry, flagged))
+                        parse_entry(item, installed, mcode_root, wsl_root)
+                            .map(|entry| (entry, flagged))
                     })
                     .collect()
             })

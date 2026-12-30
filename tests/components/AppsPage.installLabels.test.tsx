@@ -88,6 +88,10 @@ it("translates the open installer without changing the selected app, commands or
     </I18nextProvider>
   ));
   const dialog = within(screen.getByRole("dialog"));
+  const windowsButton = dialog.queryByRole("button", { name: "Windows" });
+  if (windowsButton) {
+    await user.click(windowsButton);
+  }
   const copy = dialog.getByRole("button", { name: "common.copy npx (Web UI)" });
   // With no resources loaded, use the catalog names, including for accessible actions.
   expect(dialog.getByText("From source")).toBeVisible();

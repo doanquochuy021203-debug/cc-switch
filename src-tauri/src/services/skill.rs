@@ -27,12 +27,17 @@ use crate::services::skill_repo_tokens::{RepoTokenList, RepoTokenStore};
 mod backup;
 mod discovery;
 mod download;
+mod editor;
+mod plugin_sync;
 mod repo;
 mod skills_sh;
 mod sync;
 mod update;
 mod update_fetch;
 mod zip_install;
+
+pub use editor::{SkillLocalState, SkillUpdatePreview, SkillWorkspace, SkillWorkspaceSaveRequest};
+pub use plugin_sync::{SkillPluginOriginRow, SkillSyncStatus};
 
 // ========== Skills state coordination ==========
 
@@ -926,9 +931,42 @@ impl SkillService {
     /// 获取所有已安装的 Skills
     pub fn get_all_installed(db: &Arc<Database>) -> Result<Vec<InstalledSkill>> {
         let mut skills = db.get_all_installed_skills()?;
+        let read_dir_names = |app: &AppType| -> HashSet<String> {
+            let Ok(dir) = Self::get_app_skills_dir(app) else {
+                return HashSet::new();
+            };
+            let Ok(entries) = fs::read_dir(dir) else {
+                return HashSet::new();
+            };
+            let mut names = HashSet::new();
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    #[cfg(windows)]
+                    names.insert(name.to_ascii_lowercase());
+                    #[cfg(not(windows))]
+                    names.insert(name);
+                }
+            }
+            names
+        };
+        let pi_dirs = read_dir_names(&AppType::Pi);
+        let omp_dirs = read_dir_names(&AppType::Omp);
         for skill in skills.values_mut() {
-            skill.apps.pi = Self::skill_exists_in_app(&skill.directory, &AppType::Pi);
-            skill.apps.omp = Self::skill_exists_in_app(&skill.directory, &AppType::Omp);
+            let valid = Self::require_valid_directory(&skill.directory).ok();
+            let lookup_key = valid.as_deref().map(|d| {
+                #[cfg(windows)]
+                {
+                    d.to_ascii_lowercase()
+                }
+                #[cfg(not(windows))]
+                {
+                    d.to_string()
+                }
+            });
+            skill.apps.pi = lookup_key.as_deref().is_some_and(|k| pi_dirs.contains(k));
+            skill.apps.omp = lookup_key.as_deref().is_some_and(|k| omp_dirs.contains(k));
         }
         Ok(skills.into_values().collect())
     }
@@ -1188,6 +1226,15 @@ impl SkillService {
             .get_installed_skill(id)?
             .ok_or_else(|| anyhow!("Skill not found: {id}"))?;
 
+        // Plugin-owned skills are hidden instead of deleted so their origin,
+        // local override state, and plugin cache remain intact.
+        if db
+            .get_skill_local_state(id)?
+            .is_some_and(|state| state.is_plugin())
+        {
+            return Self::hide_plugin_skill_unlocked(db, &skill);
+        }
+
         // DB 行可能被同步导入污染（远端快照 raw SQL 直接灌库，绕过安装期校验），
         // 也可能是 v3.11.0 引入 sanitize_install_name 之前留下的存量脏值
         // （当年扫描不过滤点开头目录，`.github/SKILL.md` 会存成 `.github`）。
@@ -1369,6 +1416,9 @@ impl SkillService {
             };
 
         // 从数据库删除
+        db.delete_skill_plugin_origins(id)?;
+        db.delete_skill_sync_exceptions(id)?;
+        db.delete_skill_local_state(id)?;
         db.delete_skill(id)?;
 
         log::info!(
@@ -1688,6 +1738,7 @@ impl SkillService {
         let mut skill = db
             .get_installed_skill(id)?
             .ok_or_else(|| anyhow!("Skill not found: {id}"))?;
+        Self::check_toggle_allowed_unlocked(db, id, app, enabled)?;
 
         if matches!(
             app,
@@ -1701,6 +1752,7 @@ impl SkillService {
                 | AppType::StepCode
         ) {
             if !enabled && !skill.apps.is_enabled_for(app) {
+                Self::record_toggle_exception_unlocked(db, id, app, false);
                 return Ok(());
             }
             let directory = Self::require_valid_directory(&skill.directory)?;
@@ -1749,6 +1801,7 @@ impl SkillService {
                 }
                 return Err(error);
             }
+            Self::record_toggle_exception_unlocked(db, id, app, enabled);
             return Ok(());
         }
 
@@ -1766,6 +1819,7 @@ impl SkillService {
         // established persisted desired-state flags.
         if !matches!(app, AppType::Pi | AppType::Omp) {
             db.update_skill_apps(id, &skill.apps)?;
+            Self::record_toggle_exception_unlocked(db, id, app, enabled);
         }
 
         log::info!("Skill {} 的 {:?} 状态已更新为 {}", skill.name, app, enabled);
@@ -2031,8 +2085,13 @@ impl SkillService {
 
             // 保存到数据库
             db.save_skill(&skill)?;
+            Self::apply_auto_sync_for_new_skill_unlocked(db, &skill.id, None);
+            let mut saved = db.get_installed_skill(&skill.id)?.unwrap_or(skill);
+            // Pi/Omp have no DB columns; re-derive their active state from the native directories.
+            saved.apps.pi = Self::skill_exists_in_app(&saved.directory, &AppType::Pi);
+            saved.apps.omp = Self::skill_exists_in_app(&saved.directory, &AppType::Omp);
 
-            imported.push(skill);
+            imported.push(saved);
         }
 
         log::info!("成功导入 {} 个 Skills", imported.len());

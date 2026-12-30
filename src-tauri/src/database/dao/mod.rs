@@ -2,6 +2,7 @@
 //!
 //! Database access operations for each domain
 
+pub mod catalog;
 pub mod custom_icons;
 pub mod failover;
 pub mod mcp;
@@ -11,8 +12,10 @@ pub mod providers;
 pub mod providers_seed;
 pub mod proxy;
 pub mod settings;
+pub mod skill_state;
 pub mod skills;
 pub mod stream_check;
+pub mod subagents;
 pub mod universal_providers;
 pub mod usage_rollup;
 

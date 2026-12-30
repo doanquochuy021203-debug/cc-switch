@@ -577,6 +577,13 @@ pub fn run() {
             if window.label() == tray_panel::PANEL_LABEL {
                 return;
             }
+            if matches!(event, tauri::WindowEvent::Focused(true)) && window.label() == "main" {
+                if let Some(app_state) = window.app_handle().try_state::<AppState>() {
+                    crate::services::SkillService::schedule_plugin_skill_rescan_throttled(
+                        app_state.db.clone(),
+                    );
+                }
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 log::info!("收到窗口关闭请求: label={}", window.label());
                 // 数据库版本过新的恢复模式下没有托盘可唤回，关闭即退出，避免应用隐身后台
@@ -1354,6 +1361,8 @@ pub fn run() {
                         }
                     });
                 }
+                // Initial bounded plugin skill discovery (runs even when auto-sync is off).
+                crate::services::SkillService::schedule_plugin_skill_rescan(state.db.clone());
                 // Codex 官方做路由、发布了 Stack 模型时，官方模型列表过期就在后台刷新。
                 crate::services::provider::codex_official_models::start_background_checks(
                     state.inner().clone(),
@@ -1728,6 +1737,31 @@ pub fn run() {
             commands::open_cc_switch_skills_dir,
             commands::open_skill_dir,
             commands::search_skills_sh,
+            // Skill editor CRUD, guarded updates, and permanent deletion
+            commands::skill_workspace,
+            commands::skill_read_file,
+            commands::skill_save_workspace,
+            commands::skill_update_preview,
+            commands::skill_confirm_update,
+            commands::skill_delete_permanently,
+            // Plugin skill discovery, auto-sync, and hide/unhide
+            commands::skill_sync_status,
+            commands::skill_sync_now,
+            commands::skill_set_auto_sync,
+            commands::skill_set_hidden,
+            // Sub-agent management and cross-app sync
+            commands::subagent_list,
+            commands::subagent_read,
+            commands::subagent_save,
+            commands::subagent_delete,
+            commands::subagent_sync,
+            // Catalog translation, notes, and AI document helper
+            commands::catalog_lookup,
+            commands::catalog_translate,
+            commands::catalog_note,
+            commands::catalog_ai_settings,
+            commands::catalog_set_ai_settings,
+            commands::catalog_ai,
             // Skill repository / token / ZIP management
             commands::get_skill_repos,
             commands::add_skill_repo,

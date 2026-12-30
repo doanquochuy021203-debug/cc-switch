@@ -22,6 +22,7 @@ export const LANGUAGES = [
     labelKey: "settings.languageOptionPortuguese",
     locale: "pt-BR",
   },
+  { id: "vi", labelKey: "settings.languageOptionVietnamese", locale: "vi-VN" },
 ] as const;
 
 export type Language = (typeof LANGUAGES)[number]["id"];

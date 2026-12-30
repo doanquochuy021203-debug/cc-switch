@@ -69,7 +69,7 @@ static TRAY_SECTION_SUBMENUS: LazyLock<Mutex<HashMap<AppType, Submenu<tauri::Wry
 
 // ─── 文案 ────────────────────────────────────────────────────────────────────
 
-/// 托盘菜单文本（九语：zh/zh-TW/en/de/ja/ko/ru/tr/pt-BR）。托盘文案不走前端的 i18n JSON；和界面同义的词照抄前端的译法。
+/// 托盘菜单文本（十语：zh/zh-TW/en/de/ja/ko/ru/tr/pt-BR/vi）。托盘文案不走前端的 i18n JSON；和界面同义的词照抄前端的译法。
 ///
 /// 模板占位：`{app}` `{name}` `{port}` `{mode}` `{reason}` `{count}` `{value}` `{when}`；
 /// 档名用 `{label}`，中文模板用 `{labelSp}`（档名以字母数字结尾时自动补一个空格）。
@@ -172,7 +172,7 @@ pub struct TrayTexts {
 /// 镜像前端 `i18n/getInitialLanguage` 的判定顺序，确保首次安装
 /// （`settings.language` 尚未写入）时托盘语言与界面语言一致：
 /// 繁中系统（zh-TW/HK/MO/Hant）→ `zh-TW`，其余 zh → `zh`，
-/// 日文 → `ja`，韩文 → `ko`，土耳其文 → `tr`，俄文 → `ru`，德文 → `de`，葡萄牙文 → `pt-BR`，英文 → `en`，其他语言回退到 `en`，
+/// 日文 → `ja`，韩文 → `ko`，土耳其文 → `tr`，越南文 → `vi`，俄文 → `ru`，德文 → `de`，葡萄牙文 → `pt-BR`，英文 → `en`，其他语言回退到 `en`，
 /// 区域为空时回退到 `zh`（与前端默认一致）。
 fn map_locale_to_tray_language(locale: &str) -> &'static str {
     let locale = locale.to_lowercase();
@@ -196,6 +196,8 @@ fn map_locale_to_tray_language(locale: &str) -> &'static str {
         "ko"
     } else if locale == "tr" || locale.starts_with("tr-") {
         "tr"
+    } else if locale == "vi" || locale.starts_with("vi-") {
+        "vi"
     } else if locale == "ru" || locale.starts_with("ru-") {
         "ru"
     } else if locale == "de" || locale.starts_with("de-") {
@@ -586,6 +588,85 @@ impl TrayTexts {
                 reset_on_date: "{label} kotası {when} tarihinde sıfırlanır",
                 reset_at_time: "{label} kotası {when} saatinde sıfırlanır",
                 date_format: "%d.%m",
+                quota_used: false,
+                show_quota_pace: true,
+            },
+            "vi" => Self {
+                show_main: "Mở CC Switch",
+                open_website: "Mở trang web chính thức",
+                lightweight_mode: "Chế độ gọn nhẹ",
+                quit: "Thoát CC Switch",
+                quit_stops_routing: "Thoát CC Switch (dừng dịch vụ định tuyến)",
+                install_update: "Khởi động lại để cập nhật lên v{version}",
+                projects_label: "Dự án",
+                no_project_label: "Không có dự án",
+                header_direct: "Trực tiếp",
+                header_route: "Định tuyến",
+                header_failover: "Định tuyến · Bật chuyển đổi dự phòng",
+                header_stack: "Tổng hợp · Nhà cung cấp mặc định",
+                header_stack_default: "Tổng hợp · Mặc định: {name}",
+                failover_note: "Tự động chọn từ hàng đợi; thay đổi tại trang ứng dụng",
+                mode_route: "Định tuyến",
+                mode_stack: "Tổng hợp",
+                needs_routing_suffix: " (cần định tuyến)…",
+                official_blocked_suffix: " (gói chính thức không đi qua định tuyến)",
+                direct_only_suffix: " (chỉ kết nối trực tiếp)",
+                open_app_page: "Mở trang {app}",
+                add_provider: "Thêm nhà cung cấp…",
+                almost_out: "sắp hết",
+                needs_attention: "cần chú ý",
+                problem_service_down: "Dịch vụ định tuyến không chạy (cổng {port})",
+                problem_attach_failed:
+                    "{app}: không thể kết nối lại {mode} khi khởi động; đã quay về trực tiếp",
+                problem_switch_failed: "{app} không chuyển được: {reason}",
+                problem_desktop_not_synced:
+                    "{app} đã chuyển, nhưng ứng dụng máy tính thì chưa: {reason}",
+                problem_more: "Còn {count} sự cố khác — mở CC Switch để xem",
+                tooltip_problem: "CC Switch · Cần chú ý: {problem}",
+                feedback_switched:
+                    "Đã chuyển {app} sang {name}. Khởi động lại {app} để áp dụng",
+                feedback_stack_default:
+                    "Nhà cung cấp mặc định của {app} hiện là {name}. Khởi động lại {app} để áp dụng",
+                feedback_profile: "Đã áp dụng dự án \u{201c}{name}\u{201d} cho {app}",
+                feedback_added: "Đã thêm {name} vào {app}",
+                header_additive: "Nhấn để thêm vào cấu hình",
+                additive_unavailable: "Không thể đọc tệp cấu hình",
+                added_count: "Đã thêm {count}",
+                added_label: "Đã thêm",
+                tier_five_hour: "5 giờ",
+                tier_weekly: "Hàng tuần",
+                tier_fable: "Fable",
+                tier_monthly: "Hàng tháng",
+                tier_kimi_monthly_total: "Tổng hàng tháng",
+                tier_kimi_monthly_code: "Lập trình hàng tháng",
+                tier_thirty_day: "30 ngày",
+                tier_credits: "Credits",
+                tier_gemini_pro: "Pro",
+                tier_gemini_flash: "Flash",
+                tier_gemini_flash_lite: "Flash Lite",
+                tier_premium: "Credits",
+                tier_agy_gemini_five_hour: "Gemini 5 giờ",
+                tier_agy_gemini_weekly: "Gemini hàng tuần",
+                tier_agy_third_party_five_hour: "Claude 5 giờ",
+                tier_agy_third_party_weekly: "Claude hàng tuần",
+                tier_agy_argon_weekly: "Argon hàng tuần",
+                tier_left: "{label}: còn {value}%",
+                tier_used: "{label}: đã dùng {value}%",
+                tier_used_up: "{label}: đã hết",
+                balance: "Số dư {value}",
+                remaining_limit: "Key còn {value}",
+                key_used: "Đã dùng {value}",
+                plan_expired: "Gói đã hết hạn",
+                used_amount: "Đã dùng {value}",
+                quota_failed: "Không lấy được hạn mức",
+                quota_failed_login_expired: "Không lấy được hạn mức: phiên đăng nhập hết hạn",
+                quota_failed_token_refresh_pending:
+                    "Không lấy được hạn mức: đang chờ làm mới token",
+                quota_failed_gemini_cli_discontinued:
+                    "Không lấy được hạn mức: Gemini CLI không còn hỗ trợ tài khoản cá nhân",
+                reset_on_date: "Hạn mức {label} đặt lại vào {when}",
+                reset_at_time: "Hạn mức {label} đặt lại lúc {when}",
+                date_format: "%-d/%-m",
                 quota_used: false,
                 show_quota_pace: true,
             },

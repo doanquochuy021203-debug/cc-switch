@@ -674,7 +674,7 @@ function NavItem({
         aria-current={selected ? "page" : undefined}
         data-tour={tourAnchor}
         className={cn(
-          "flex h-nav-row shrink-0 items-center gap-2 rounded-control px-2 text-start transition-colors hover:bg-subtle",
+          "flex h-nav-row shrink-0 items-center gap-2 overflow-hidden rounded-control px-2 text-start transition-colors hover:bg-subtle",
           // 底栏两项按各自文字分宽度：「Apps」这类短词不必占满一半，长词（Optionen、Настройки）才放得下
           compact ? "min-w-0 flex-auto shrink" : "mx-2 w-[184px]",
           selected && "bg-selected font-medium hover:bg-selected",
@@ -685,19 +685,10 @@ function NavItem({
           <span className="min-w-0 flex-1 truncate">{label}</span>
         ) : (
           <>
-            {/* 有行尾小字时名字不让：放不下就让小字折行（两行正好塞进 28px 的行高）。
-                裸文字贴着行内距会比模式标签的字更靠边，右边让出标签的 px-1.5 和它对齐 */}
-            <span className="shrink-0 grow">{label}</span>
-            <span className="min-w-0 pe-1.5 text-end text-caption leading-[13px] tabular-nums text-fg-3">
+            <span className="min-w-0 flex-1 truncate">{label}</span>
+            <span className="shrink-0 pe-0.5 text-end text-caption leading-[13px] tabular-nums text-fg-3">
               {trailingLines.map((line) => (
-                <span
-                  key={line}
-                  className={
-                    trailingLines.length > 1
-                      ? "block whitespace-nowrap"
-                      : undefined
-                  }
-                >
+                <span key={line} className="block whitespace-nowrap">
                   {line}
                 </span>
               ))}

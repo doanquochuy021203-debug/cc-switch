@@ -58,6 +58,27 @@ vi.mock("@/components/mcp/useVisibleAppIds", () => ({
     ids.filter((id) => m.visibleApps.includes(id)),
 }));
 
+vi.mock("@/hooks/useSkillSync", () => ({
+  SKILL_SYNC_QUERY_KEY: ["skills", "syncStatus"],
+  useSkillSyncStatus: () => ({
+    data: undefined,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
+  }),
+  useSkillSyncNow: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useSetSkillAutoSync: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useSetSkillHidden: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useInvalidateSkillSyncStatus: () => vi.fn(),
+}));
+
+vi.mock("@/hooks/useSkillEditor", () => ({
+  useSaveSkillWorkspace: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  usePreviewSkillUpdate: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useConfirmSkillUpdate: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useDeleteSkillPermanently: () => ({ mutateAsync: vi.fn(), isPending: false }),
+}));
+
 vi.mock("@/components/skills/SkillsStorageSheet", () => ({
   SkillsStorageSheet: ({ open }: { open: boolean }) =>
     open ? <div data-testid="storage-sheet" /> : null,

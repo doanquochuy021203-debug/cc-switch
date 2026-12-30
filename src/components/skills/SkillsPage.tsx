@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
 import {
@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Download,
   ExternalLink,
+  Languages,
   ListFilter,
   Loader2,
   X,
@@ -51,6 +52,15 @@ import { countRepoSkills, displayRepoBranch } from "./RepoManagerPanel";
 import { describeRepoFailures, repoFailureKey } from "./repoFailures";
 import { GITHUB_HOST, repoWebUrl } from "./repoUrl";
 import { APP_IDS_WITH } from "@/config/appSpecs";
+import {
+  buildCatalogGithubRef,
+  catalogKey,
+  CatalogDescription,
+  matchesCatalogQuery,
+  useCatalogText,
+  useCatalogTranslations,
+  type CatalogItem,
+} from "@/components/catalog";
 
 /** 发现列表每行高度（h-14），虚拟化按这个算 */
 const ROW_HEIGHT = 56;
@@ -150,6 +160,7 @@ interface SkillsPageProps {
 
 interface DiscoverRow {
   key: string;
+  catalogKey: string;
   name: string;
   directory: string;
   description: string;
@@ -216,6 +227,7 @@ export function SkillsPage({
   initialQuery = "",
 }: SkillsPageProps) {
   const { t, i18n } = useTranslation();
+  const { ct } = useCatalogText();
   const [query, setQuery] = useState(initialQuery);
   const [statusFilter, setStatusFilter] = useState<"all" | "uninstalled">(
     "all",
@@ -365,6 +377,11 @@ export function SkillsPage({
     () =>
       (discoverable ?? []).map((skill) => ({
         key: skill.key,
+        catalogKey: catalogKey.repo(
+          skill.repoOwner,
+          skill.repoName,
+          skill.directory,
+        ),
         name: skill.name,
         directory: skill.directory,
         description: skill.description,
@@ -395,6 +412,10 @@ export function SkillsPage({
     () =>
       skillsShSkills.map((item) => ({
         key: item.key,
+        catalogKey: catalogKey.skillssh(
+          `${item.repoOwner}/${item.repoName}`,
+          item.directory || item.key,
+        ),
         name: item.name,
         directory: item.directory,
         description: "",
@@ -415,6 +436,36 @@ export function SkillsPage({
     [skillsShSkills],
   );
 
+  const loadedSkillsShRowsRef = useRef<Map<string, DiscoverRow>>(new Map());
+  useEffect(() => {
+    for (const row of skillsShRows) {
+      loadedSkillsShRowsRef.current.set(row.catalogKey, row);
+    }
+  }, [skillsShRows]);
+
+  const activeCatalogRows = isSkillsSh ? skillsShRows : repoRows;
+  const catalogLookupKeys = useMemo(() => {
+    if (!isSkillsSh) return activeCatalogRows.map((row) => row.catalogKey);
+    const seen = new Set<string>();
+    const keys: string[] = [];
+    for (const row of skillsShRows) {
+      if (!seen.has(row.catalogKey)) {
+        seen.add(row.catalogKey);
+        keys.push(row.catalogKey);
+      }
+    }
+    for (const key of loadedSkillsShRowsRef.current.keys()) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        keys.push(key);
+      }
+    }
+    return keys;
+  }, [isSkillsSh, activeCatalogRows, skillsShRows]);
+  const catalog = useCatalogTranslations({
+    lookupKeys: catalogLookupKeys,
+  });
+
   const statusOf = (row: DiscoverRow) => {
     const installed = installedByKey.get(
       installedKey(
@@ -431,23 +482,66 @@ export function SkillsPage({
     return { kind: "available" as const };
   };
 
-  const normalizedQuery = query.trim().toLowerCase();
-  const visibleRows = isSkillsSh
-    ? skillsShRows
-    : repoRows.filter((row) => {
+  const deferredQuery = useDeferredValue(query);
+  const normalizedQuery = deferredQuery.trim().toLowerCase();
+  const visibleRows = useMemo(() => {
+    if (!isSkillsSh) {
+      return repoRows.filter((row) => {
         if (
           statusFilter === "uninstalled" &&
           statusOf(row).kind !== "available"
         )
           return false;
         if (!normalizedQuery) return true;
-        return [
-          row.name,
-          row.directory,
+        return matchesCatalogQuery(
+          deferredQuery,
+          [row.name, row.directory, `${row.repoOwner}/${row.repoName}`],
+          catalog.entries[row.catalogKey],
           row.description,
-          `${row.repoOwner}/${row.repoName}`,
-        ].some((value) => value?.toLowerCase().includes(normalizedQuery));
+        );
       });
+    }
+
+    if (!normalizedQuery) return skillsShRows;
+
+    const pool = new Map<string, DiscoverRow>(loadedSkillsShRowsRef.current);
+    for (const row of skillsShRows) pool.set(row.catalogKey, row);
+
+    const localMatches: DiscoverRow[] = [];
+    for (const row of pool.values()) {
+      if (
+        matchesCatalogQuery(
+          deferredQuery,
+          [row.name, row.directory, `${row.repoOwner}/${row.repoName}`],
+          catalog.entries[row.catalogKey],
+          row.description,
+        )
+      ) {
+        localMatches.push(row);
+      }
+    }
+
+    const matchesCurrentServerQuery =
+      skillsShRows.length > 0 &&
+      normalizedQuery === skillsShQuery.trim().toLowerCase();
+    if (matchesCurrentServerQuery) {
+      const seen = new Set(skillsShRows.map((row) => row.catalogKey));
+      const extras = localMatches.filter((row) => !seen.has(row.catalogKey));
+      return extras.length > 0 ? [...skillsShRows, ...extras] : skillsShRows;
+    }
+
+    return localMatches.length > 0 ? localMatches : skillsShRows;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    isSkillsSh,
+    repoRows,
+    skillsShRows,
+    skillsShQuery,
+    statusFilter,
+    normalizedQuery,
+    deferredQuery,
+    catalog.entries,
+  ]);
 
   // 列表虚拟化：几个仓库加起来上千行，只渲染可视区域和前后各几行（每行固定 56）
   const listScrollRef = useRef<HTMLDivElement>(null);
@@ -458,6 +552,25 @@ export function SkillsPage({
     getItemKey: (index) => visibleRows[index]?.key ?? index,
     overscan: 8,
   });
+
+  const handleTranslateVisible = () => {
+    const items: CatalogItem[] = [];
+    for (const virtualItem of rowVirtualizer.getVirtualItems()) {
+      const row = visibleRows[virtualItem.index];
+      if (!row) continue;
+      items.push({
+        key: row.catalogKey,
+        description: row.description,
+        github: buildCatalogGithubRef(
+          row.repoOwner,
+          row.repoName,
+          row.directory,
+          row.skill.repoBranch,
+        ),
+      });
+    }
+    void catalog.translateItems(items);
+  };
 
   // 换查询后回到列表顶部，避免命中缓存时还停在上一次滚到的位置
   useEffect(() => {
@@ -725,6 +838,33 @@ export function SkillsPage({
                     })}
             </span>
           )}
+        {catalog.isVi && visibleRows.length > 0 && (
+          <HoverTip
+            content={ct(
+              "catalog.translateVisibleTip",
+              "Translate descriptions of currently visible rows",
+              "Dịch mô tả các dòng đang hiển thị trên màn hình",
+            )}
+          >
+            <Button
+              type="button"
+              variant="quiet"
+              size="compact"
+              disabled={catalog.loadingTranslate}
+              onClick={handleTranslateVisible}
+              className="shrink-0"
+            >
+              {catalog.loadingTranslate ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Languages className="h-3.5 w-3.5" strokeWidth={1.75} />
+              )}
+              {catalog.loadingTranslate
+                ? ct("catalog.translating", "Translating…", "Đang dịch…")
+                : ct("catalog.translateButton", "Translate", "Dịch")}
+            </Button>
+          </HoverTip>
+        )}
         <div className="flex-1" />
         <InstallToPopover
           label={installToLabel}
@@ -799,7 +939,7 @@ export function SkillsPage({
                       aria-setsize={visibleRows.length}
                       aria-posinset={index + 1}
                       className={cn(
-                        "absolute inset-x-0 top-0 flex h-14 items-center gap-3 pe-3 ps-4",
+                        "group absolute inset-x-0 top-0 flex h-14 items-center gap-3 pe-3 ps-4",
                         index > 0 && "border-t border-border",
                       )}
                       style={{ transform: `translateY(${item.start}px)` }}
@@ -841,22 +981,62 @@ export function SkillsPage({
                             </span>
                           )}
                         </div>
-                        <span
-                          id={line2Id}
-                          className={cn(
-                            "truncate text-caption",
-                            failure ? "text-danger-text" : "text-fg-2",
-                          )}
-                          title={failure ?? row.description}
-                        >
-                          {failure
-                            ? t("skillsPage.discover.installFailed", {
-                                reason: failure,
+                        {failure ? (
+                          <span
+                            id={line2Id}
+                            className="truncate text-caption text-danger-text"
+                            title={failure}
+                          >
+                            {t("skillsPage.discover.installFailed", {
+                              reason: failure,
+                            })}
+                          </span>
+                        ) : (
+                          <CatalogDescription
+                            catalogKey={row.catalogKey}
+                            itemLabel={row.name}
+                            entry={catalog.entries[row.catalogKey]}
+                            fallbackDescription={row.description}
+                            isVi={catalog.isVi}
+                            isTranslating={catalog.translatingKeys.has(
+                              row.catalogKey,
+                            )}
+                            error={catalog.errors[row.catalogKey]}
+                            descriptionId={line2Id}
+                            emptyLabel={
+                              isSkillsSh ? `skills.sh · ${repo}` : undefined
+                            }
+                            onSaveNote={catalog.saveNote}
+                            canTranslate={Boolean(
+                              row.description.trim() ||
+                                (row.repoOwner && row.repoName),
+                            )}
+                            onTranslate={() =>
+                              void catalog.translateItem({
+                                key: row.catalogKey,
+                                description: row.description,
+                                github: buildCatalogGithubRef(
+                                  row.repoOwner,
+                                  row.repoName,
+                                  row.directory,
+                                  row.skill.repoBranch,
+                                ),
                               })
-                            : isSkillsSh
-                              ? `skills.sh · ${repo}`
-                              : row.description}
-                        </span>
+                            }
+                            onRetry={() =>
+                              void catalog.retryItem({
+                                key: row.catalogKey,
+                                description: row.description,
+                                github: buildCatalogGithubRef(
+                                  row.repoOwner,
+                                  row.repoName,
+                                  row.directory,
+                                  row.skill.repoBranch,
+                                ),
+                              })
+                            }
+                          />
+                        )}
                       </div>
                       <div className="flex max-w-[180px] shrink-0 justify-end">
                         {status.kind === "installed" ? (

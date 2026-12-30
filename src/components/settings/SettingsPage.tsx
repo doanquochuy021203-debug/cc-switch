@@ -42,6 +42,7 @@ import { GlobalProxySettings } from "@/components/settings/GlobalProxySettings";
 import { IpDiagnostics } from "@/components/settings/IpDiagnostics";
 import { LogConfigPanel } from "@/components/settings/LogConfigPanel";
 import { GeneralSection } from "@/components/settings/sections/GeneralSection";
+import { CatalogAiSettingsCard } from "@/components/catalog/CatalogAiSettingsCard";
 import {
   AppConfigSection,
   getDirtyDirectoryApps,
@@ -520,11 +521,14 @@ export function SettingsPage({
     switch (section) {
       case "general":
         return (
-          <GeneralSection
-            settings={settings}
-            onAutoSave={handleAutoSave}
-            onOpenApps={onOpenApps}
-          />
+          <>
+            <GeneralSection
+              settings={settings}
+              onAutoSave={handleAutoSave}
+              onOpenApps={onOpenApps}
+            />
+            <CatalogAiSettingsCard />
+          </>
         );
       case "appConfig":
         return (
